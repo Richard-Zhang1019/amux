@@ -1,0 +1,30 @@
+{
+  "name": "amux",
+  "version": "0.1.0",
+  "description": "Cross-harness Agent Session Multiplexer (MCP Server + CLI + SKILL.md)",
+  "type": "module",
+  "bin": {
+    "amux": "./dist/src/index.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/src/index.js",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ]
+}
