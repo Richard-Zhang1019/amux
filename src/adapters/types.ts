@@ -86,10 +86,20 @@ export async function probeCommand(
     let stderr = "";
     let settled = false;
 
-    const child = spawn(command, args, {
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, {
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      resolve({
+        available: false,
+        reason: e.code === "ENOENT" ? `Command '${command}' not found` : e.message,
+      });
+      return;
+    }
 
     const timer = setTimeout(() => {
       if (settled) return;
@@ -98,10 +108,10 @@ export async function probeCommand(
       resolve({ available: false, reason: "Timed out probing command" });
     }, 5000);
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
 

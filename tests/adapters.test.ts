@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { AcpAdapter } from "../src/adapters/acp.js";
-import { buildAgyArgs } from "../src/adapters/agy.js";
+import { buildAgyArgs, parseAgyStreamEvent } from "../src/adapters/agy.js";
 import { buildClaudeArgs } from "../src/adapters/claude.js";
 import { buildCodexArgs } from "../src/adapters/codex.js";
 import { CustomCliAdapter } from "../src/adapters/custom.js";
@@ -71,6 +71,45 @@ test("adapters: builtin CLI argument builders", () => {
     "accept-edits",
     "--sandbox",
   ]);
+});
+
+test("adapters: AgyAdapter stream-json event parser", () => {
+  const initEv = parseAgyStreamEvent({
+    event: "init",
+    conversation_id: "conv_123",
+    init: { cwd: "/repo" },
+  });
+  assert.equal(initEv.nativeSessionId, "conv_123");
+
+  const deltaEv = parseAgyStreamEvent({
+    event: "step_update",
+    step_update: {
+      conversation_id: "conv_123",
+      step_index: 4,
+      state: "ACTIVE",
+      step_type: "agent_response",
+      text_delta: "SILVER-HAWK-99",
+    },
+  });
+  assert.equal(deltaEv.nativeSessionId, "conv_123");
+  assert.equal(deltaEv.textDelta, "SILVER-HAWK-99");
+
+  const resultEv = parseAgyStreamEvent({
+    event: "result",
+    result: {
+      conversation_id: "conv_123",
+      status: "SUCCESS",
+      response: "SILVER-HAWK-99\n",
+      usage: { input_tokens: 15810, output_tokens: 103 },
+    },
+  });
+  assert.equal(resultEv.nativeSessionId, "conv_123");
+  assert.equal(resultEv.finalResultText, "SILVER-HAWK-99");
+  assert.deepEqual(resultEv.usage, {
+    inputTokens: 15810,
+    outputTokens: 103,
+    costUsd: undefined,
+  });
 });
 
 test("adapters: CustomCliAdapter create, capture session_id, and resume", async () => {

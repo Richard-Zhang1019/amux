@@ -104,15 +104,18 @@ function numFlag(flags: Record<string, string | boolean>, name: string): number 
   return parsed;
 }
 
-function withEngine<T>(fn: (engine: AmuxEngine) => Promise<T>): Promise<T> {
+async function withEngine<T>(fn: (engine: AmuxEngine) => Promise<T>): Promise<T> {
   const paths = getAmuxPaths();
   ensureAmuxDirs(paths);
   const config = loadConfig(paths);
   const db = openDatabase(paths.dbPath);
   const engine = new AmuxEngine(db, config, paths);
-  return fn(engine).finally(() => {
+  try {
+    return await fn(engine);
+  } finally {
+    await engine.drainAll();
     db.close();
-  });
+  }
 }
 
 function resolveSkillSourcePath(): string {
