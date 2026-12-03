@@ -28,7 +28,7 @@ Commands:
   mcp                         Start the stdio MCP server
   init [--force]              Create starter config in $AMUX_HOME/config.json
   doctor [--json]             Check availability of local harness adapters
-  sessions <subcommand>       Manage sessions (list | show | update | archive)
+  sessions <subcommand>       Manage sessions (list | show | register | update | archive)
   dispatch [options] <prompt> Dispatch a prompt to an existing or new session
   run <run_id> [options]      Inspect or wait on a run
   cancel <run_id>             Cancel a queued or running run
@@ -234,9 +234,32 @@ async function handleSessions(argv: string[]): Promise<void> {
       return;
     }
 
+    if (sub === "register") {
+      const title = strFlag(flags, "title");
+      const nativeSessionId = strFlag(flags, "native-id");
+      if (!title || !nativeSessionId) {
+        throw new Error(
+          "Usage: amux sessions register --title <title> --native-id <id> [--cwd <dir>] [--harness antigravity-native] [--summary ...] [--tags a,b] [--parent <id>] [--turns <n>]",
+        );
+      }
+      const tagsRaw = strFlag(flags, "tags");
+      const session = engine.registerSession({
+        title,
+        cwd: path.resolve(strFlag(flags, "cwd") ?? process.cwd()),
+        harness: strFlag(flags, "harness"),
+        nativeSessionId,
+        summary: strFlag(flags, "summary"),
+        tags: tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
+        parentSessionId: strFlag(flags, "parent"),
+        turnCount: numFlag(flags, "turns"),
+      });
+      process.stdout.write(JSON.stringify({ session }, null, 2) + "\n");
+      return;
+    }
+
     if (sub === "update") {
       const id = positionals[0] ?? strFlag(flags, "id");
-      if (!id) throw new Error("Usage: amux sessions update <session_id> [--title ...] [--summary ...] [--tags a,b] [--status active|archived]");
+      if (!id) throw new Error("Usage: amux sessions update <session_id> [--title ...] [--summary ...] [--tags a,b] [--status active|archived] [--native-id <id>] [--increment-turn]");
       const tagsRaw = strFlag(flags, "tags");
       const statusRaw = strFlag(flags, "status") as "active" | "archived" | undefined;
       const updated = engine.updateSession({
@@ -245,6 +268,8 @@ async function handleSessions(argv: string[]): Promise<void> {
         summary: strFlag(flags, "summary"),
         tags: tagsRaw !== undefined ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
         status: statusRaw,
+        nativeSessionId: strFlag(flags, "native-id"),
+        incrementTurn: Boolean(flags["increment-turn"]),
       });
       if (!updated) throw new Error(`Session '${id}' not found.`);
       process.stdout.write(JSON.stringify({ session: updated }, null, 2) + "\n");
@@ -260,7 +285,7 @@ async function handleSessions(argv: string[]): Promise<void> {
       return;
     }
 
-    throw new Error(`Unknown sessions subcommand '${sub}'. Use: list | show | update | archive`);
+    throw new Error(`Unknown sessions subcommand '${sub}'. Use: list | show | register | update | archive`);
   });
 }
 

@@ -69,6 +69,7 @@ test("mcp e2e: stdio server tools list, dispatch, resume, update, and handoff", 
       "amux_handoff_session",
       "amux_list_adapters",
       "amux_list_sessions",
+      "amux_register_session",
       "amux_update_session",
     ]);
 
@@ -156,6 +157,79 @@ test("mcp e2e: stdio server tools list, dispatch, resume, update, and handoff", 
     const handoffDispatch = handoffRes.dispatch as { run: { status: string; resultText: string } };
     assert.equal(handoffDispatch.run.status, "completed");
     assert.match(handoffDispatch.run.resultText, /Run EXPLAIN ANALYZE/);
+
+    // 7. Register host-native session, increment turn, verify dispatch guard, and handoff to CLI
+    const regRes = parseToolJson(
+      await client.callTool({
+        name: "amux_register_session",
+        arguments: {
+          title: "Antigravity 原生鉴权排查",
+          cwd: ROOT_DIR,
+          harness: "antigravity-native",
+          native_session_id: "conv_native_123",
+          summary: "Investigating OAuth token refresh",
+          tags: ["auth", "native"],
+        },
+      }),
+    );
+    const nativeSession = regRes.session as {
+      id: string;
+      harness: string;
+      nativeSessionId: string;
+      turnCount: number;
+    };
+    assert.equal(nativeSession.harness, "antigravity-native");
+    assert.equal(nativeSession.nativeSessionId, "conv_native_123");
+    assert.equal(nativeSession.turnCount, 1);
+
+    const nativeSearch = parseToolJson(
+      await client.callTool({
+        name: "amux_list_sessions",
+        arguments: { query: "鉴权" },
+      }),
+    );
+    const nativeListed = nativeSearch.sessions as Array<{ id: string }>;
+    assert.equal(nativeListed.length, 1);
+    assert.equal(nativeListed[0]?.id, nativeSession.id);
+
+    const nativeUpdated = parseToolJson(
+      await client.callTool({
+        name: "amux_update_session",
+        arguments: {
+          session_id: nativeSession.id,
+          summary: "Located race condition in refresh lock",
+          increment_turn: true,
+        },
+      }),
+    );
+    assert.equal((nativeUpdated.session as { turnCount: number }).turnCount, 2);
+
+    const guardRes = await client.callTool({
+      name: "amux_dispatch",
+      arguments: {
+        session_id: nativeSession.id,
+        prompt: "Try CLI dispatch on native session",
+      },
+    });
+    assert.equal(guardRes.isError, true);
+
+    const nativeHandoff = parseToolJson(
+      await client.callTool({
+        name: "amux_handoff_session",
+        arguments: {
+          source_session_id: nativeSession.id,
+          target_harness: "custom:mock",
+          handoff_summary: "Found refresh lock race; handoff to CLI for patch",
+          initial_prompt: "Apply lock fix",
+        },
+      }),
+    );
+    assert.equal((nativeHandoff.sourceSession as { status: string }).status, "archived");
+    const nativeHandoffDispatch = nativeHandoff.dispatch as {
+      run: { status: string; resultText: string };
+    };
+    assert.equal(nativeHandoffDispatch.run.status, "completed");
+    assert.match(nativeHandoffDispatch.run.resultText, /Apply lock fix/);
   } finally {
     await client.close();
     fs.rmSync(amuxHome, { recursive: true, force: true });

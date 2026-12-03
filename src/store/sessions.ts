@@ -33,6 +33,7 @@ export interface CreateSessionInput {
   permissionPolicy?: PermissionPolicy;
   nativeSessionId?: string | null;
   parentSessionId?: string | null;
+  turnCount?: number;
 }
 
 export interface UpdateSessionInput {
@@ -43,6 +44,8 @@ export interface UpdateSessionInput {
   status?: SessionStatus;
   model?: string | null;
   permissionPolicy?: PermissionPolicy;
+  nativeSessionId?: string | null;
+  incrementTurn?: boolean;
 }
 
 export interface ListSessionsFilter {
@@ -140,13 +143,14 @@ export function createSession(db: DatabaseSync, input: CreateSessionInput): Sess
   const tags = input.tags ?? [];
   const summary = input.summary ?? "";
   const permissionPolicy = input.permissionPolicy ?? "accept-edits";
+  const turnCount = Math.max(0, Math.floor(input.turnCount ?? 0));
 
   db.prepare(`
     INSERT INTO sessions (
       id, title, summary, tags_json, cwd, harness, model,
       permission_policy, native_session_id, parent_session_id,
       status, turn_count, created_at, updated_at, last_active_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
   `).run(
     id,
     input.title,
@@ -158,6 +162,7 @@ export function createSession(db: DatabaseSync, input: CreateSessionInput): Sess
     permissionPolicy,
     input.nativeSessionId ?? null,
     input.parentSessionId ?? null,
+    turnCount,
     now,
     now,
     now,
@@ -195,6 +200,10 @@ export function updateSession(db: DatabaseSync, input: UpdateSessionInput): Sess
   const status = input.status ?? existing.status;
   const model = input.model !== undefined ? input.model : existing.model;
   const permissionPolicy = input.permissionPolicy ?? existing.permissionPolicy;
+  const nativeSessionId =
+    input.nativeSessionId !== undefined ? input.nativeSessionId : existing.nativeSessionId;
+  const turnCount = input.incrementTurn ? existing.turnCount + 1 : existing.turnCount;
+  const lastActiveAt = input.incrementTurn ? now : existing.lastActiveAt;
 
   db.prepare(`
     UPDATE sessions
@@ -204,9 +213,24 @@ export function updateSession(db: DatabaseSync, input: UpdateSessionInput): Sess
         status = ?,
         model = ?,
         permission_policy = ?,
-        updated_at = ?
+        native_session_id = ?,
+        turn_count = ?,
+        updated_at = ?,
+        last_active_at = ?
     WHERE id = ?
-  `).run(title, summary, JSON.stringify(tags), status, model, permissionPolicy, now, input.sessionId);
+  `).run(
+    title,
+    summary,
+    JSON.stringify(tags),
+    status,
+    model,
+    permissionPolicy,
+    nativeSessionId,
+    turnCount,
+    now,
+    lastActiveAt,
+    input.sessionId,
+  );
 
   const updated = getSession(db, input.sessionId)!;
   syncSessionFts(db, updated);

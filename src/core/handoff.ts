@@ -1,6 +1,6 @@
 import type { PermissionPolicy } from "../config.js";
 import { createSession, getSession, recordSessionEvent, updateSession, type SessionRecord } from "../store/sessions.js";
-import type { AmuxEngine, DispatchResult } from "./engine.js";
+import { isHostNativeHarness, type AmuxEngine, type DispatchResult } from "./engine.js";
 
 export interface HandoffInput {
   sourceSessionId: string;
@@ -31,8 +31,10 @@ export async function handoffSession(
   }
 
   const targetHarness = input.targetHarness ?? source.harness;
-  // Validate target harness exists
-  engine.registry.get(targetHarness);
+  if (!isHostNativeHarness(targetHarness)) {
+    // Validate target CLI/ACP harness exists
+    engine.registry.get(targetHarness);
+  }
 
   const targetCwd = input.targetCwd ?? source.cwd;
   const targetTitle = input.title ?? `${source.title} (handoff)`;
@@ -74,7 +76,7 @@ export async function handoffSession(
     archived: input.archiveSource !== false,
   });
 
-  if (!input.initialPrompt || input.initialPrompt.trim().length === 0) {
+  if (isHostNativeHarness(targetHarness) || !input.initialPrompt || input.initialPrompt.trim().length === 0) {
     return {
       sourceSession: updatedSource,
       targetSession: target,

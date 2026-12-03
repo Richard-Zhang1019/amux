@@ -57,7 +57,7 @@ export function createAmuxMcpServer(engine: AmuxEngine): McpServer {
     "amux_list_sessions",
     {
       description:
-        "List or search existing amux work sessions by semantic keywords (hybrid FTS5 + substring), cwd, harness, or status so the front-desk agent can decide whether to reuse an existing session or create a new one.",
+        "List or search existing amux work sessions by semantic keywords (hybrid FTS5 + substring), cwd, harness, or status. Returns both host-native sessions (e.g. harness='antigravity-native', with nativeSessionId for send_message and conversation:// links) and CLI/ACP sessions (claude, codex, agy, etc.).",
       inputSchema: {
         query: z.string().optional().describe("Search keywords across title, summary, tags, and cwd"),
         cwd: z.string().optional().describe("Filter by exact working directory path"),
@@ -76,6 +76,58 @@ export function createAmuxMcpServer(engine: AmuxEngine): McpServer {
           limit: args.limit,
         });
         return okResult({ sessions });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "amux_register_session",
+    {
+      description:
+        "Register a host-native worker session (such as an Antigravity subagent created via invoke_subagent) in amux's SQLite index so it supports FTS5/CJK search, rolling summaries, archiving, and cross-harness handoff.",
+      inputSchema: {
+        title: z.string().min(1).describe("Concise descriptive title for the topic/task"),
+        cwd: z.string().min(1).describe("Absolute working directory path for this session"),
+        harness: z
+          .string()
+          .min(1)
+          .optional()
+          .default("antigravity-native")
+          .describe("Host-native harness identifier (defaults to 'antigravity-native')"),
+        native_session_id: z
+          .string()
+          .min(1)
+          .describe("Native conversation or subagent ID returned by the host"),
+        summary: z.string().optional().describe("Initial semantic summary of the session scope"),
+        tags: z.array(z.string()).optional().describe("Topic/domain tags for future search"),
+        parent_session_id: z
+          .string()
+          .optional()
+          .describe("Optional parent amux session ID when handing off from an existing session"),
+        turn_count: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .default(1)
+          .describe("Initial turn count (defaults to 1)"),
+      },
+    },
+    async (args) => {
+      try {
+        const session = engine.registerSession({
+          title: args.title,
+          cwd: args.cwd,
+          harness: args.harness,
+          nativeSessionId: args.native_session_id,
+          summary: args.summary,
+          tags: args.tags,
+          parentSessionId: args.parent_session_id,
+          turnCount: args.turn_count,
+        });
+        return okResult({ session });
       } catch (err) {
         return errorResult(err);
       }
@@ -161,13 +213,15 @@ export function createAmuxMcpServer(engine: AmuxEngine): McpServer {
     "amux_update_session",
     {
       description:
-        "Update a session's rolling semantic summary, title, tags, or archive/reactivate status. Always refresh summary after meaningful progress to keep future routing accurate.",
+        "Update a session's rolling semantic summary, title, tags, native_session_id, turn count, or archive/reactivate status. Always refresh summary after meaningful progress to keep future routing accurate.",
       inputSchema: {
         session_id: z.string().min(1),
         title: z.string().optional(),
         summary: z.string().optional(),
         tags: z.array(z.string()).optional(),
         status: z.enum(["active", "archived"]).optional(),
+        native_session_id: z.string().optional(),
+        increment_turn: z.boolean().optional().default(false),
       },
     },
     async (args) => {
@@ -178,6 +232,8 @@ export function createAmuxMcpServer(engine: AmuxEngine): McpServer {
           summary: args.summary,
           tags: args.tags,
           status: args.status,
+          nativeSessionId: args.native_session_id,
+          incrementTurn: args.increment_turn,
         });
         if (!session) {
           return errorResult(new Error(`Session '${args.session_id}' not found.`));

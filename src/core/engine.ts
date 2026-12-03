@@ -27,6 +27,23 @@ import {
   type UpdateSessionInput,
 } from "../store/sessions.js";
 
+export function isHostNativeHarness(harness: string): boolean {
+  return harness.endsWith("-native");
+}
+
+export interface RegisterSessionInput {
+  title: string;
+  cwd: string;
+  harness?: string;
+  nativeSessionId: string;
+  summary?: string;
+  tags?: string[];
+  model?: string | null;
+  permissionPolicy?: PermissionPolicy;
+  parentSessionId?: string | null;
+  turnCount?: number;
+}
+
 export interface NewSessionSpec {
   title: string;
   cwd: string;
@@ -133,9 +150,33 @@ export class AmuxEngine {
         title: updated.title,
         summary: updated.summary,
         status: updated.status,
+        turnCount: updated.turnCount,
       });
     }
     return updated;
+  }
+
+  registerSession(input: RegisterSessionInput): SessionRecord {
+    const harness = input.harness ?? "antigravity-native";
+    const session = createSession(this.db, {
+      title: input.title,
+      summary: input.summary ?? "",
+      tags: input.tags ?? [],
+      cwd: input.cwd,
+      harness,
+      model: input.model ?? null,
+      permissionPolicy: input.permissionPolicy ?? this.config.defaultPermissionPolicy,
+      nativeSessionId: input.nativeSessionId,
+      parentSessionId: input.parentSessionId ?? null,
+      turnCount: input.turnCount ?? 1,
+    });
+    recordSessionEvent(this.db, session.id, "registered", {
+      title: session.title,
+      harness: session.harness,
+      nativeSessionId: session.nativeSessionId,
+      cwd: session.cwd,
+    });
+    return session;
   }
 
   listRuns(sessionId: string, limit = 20): RunRecord[] {
@@ -175,6 +216,11 @@ export class AmuxEngine {
     } else {
       const spec = input.newSession!;
       const harness = spec.harness ?? this.config.defaultHarness;
+      if (isHostNativeHarness(harness)) {
+        throw new Error(
+          `Harness '${harness}' is host-native. Spawn the worker using the host's native subagent tool and register it with amux_register_session instead of amux_dispatch.`,
+        );
+      }
       // Validate adapter exists before creating DB rows
       this.registry.get(harness);
       session = createSession(this.db, {
@@ -191,6 +237,12 @@ export class AmuxEngine {
         harness: session.harness,
         cwd: session.cwd,
       });
+    }
+
+    if (isHostNativeHarness(session.harness)) {
+      throw new Error(
+        `Session '${session.id}' uses host-native harness '${session.harness}' (nativeSessionId='${session.nativeSessionId ?? ""}'). Continue it with the host's native messaging tool (e.g. send_message in Antigravity) and record progress with amux_update_session, or transfer it to a CLI harness with amux_handoff_session.`,
+      );
     }
 
     // Validate adapter exists
