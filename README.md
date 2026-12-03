@@ -2,7 +2,7 @@
 
 **Agent Session Multiplexer** (`amux`) lets you talk inside a single front-desk conversation while automatically matching your requests to persistent, topic-isolated worker sessions:
 
-- **Host-Native First (Antigravity Desktop Client)**: Routes tasks to clickable native subagents (`[title](conversation://<nativeSessionId>)` + right-side **Subagents** panel) registered in `amux`'s local SQLite index via `amux_register_session` so you can inspect every worker's full chat history right inside the client.
+- **Host-Native First (Antigravity Desktop Client)**: Routes tasks to clickable native subagents (`[title](conversation://<nativeSessionId>)` + right-side **Subagents** panel) registered in `amux`'s local SQLite index via `amux_register_session` and `amux_sync_sessions` (or `amux sessions sync --source antigravity`), so you can automatically import existing conversations and inspect every worker's full chat history right inside the client.
 - **Cross-Harness CLI & ACP Adapters**: Dispatches and resumes sessions across **Claude Code**, **Codex CLI**, **Antigravity CLI (`agy`)**, **ACP** agents, and custom CLIs (such as **DeepSeek Code**).
 - **Zero extra LLM API key**: `amux` stores state locally in SQLite (Node 22+ `node:sqlite` + FTS5) and lets your active front-desk agent perform semantic routing using `amux_list_sessions`.
 - **Hybrid sync/async dispatch**: Fast turns return immediately within `wait_ms`; long-running coding tasks seamlessly continue in the background with NDJSON event logs (`~/.amux/runs/<run_id>.ndjson`) and `amux_get_run` polling.
@@ -87,11 +87,12 @@ Running `amux init` creates a starter `~/.amux/config.json` with `acp:agy` and a
 1. `amux_list_adapters` — Probe available harnesses and return the default harness.
 2. `amux_list_sessions` — Hybrid FTS5 + substring search across active/archived host-native and CLI/ACP sessions.
 3. `amux_register_session` — Register a host-native worker session (e.g. Antigravity subagent) in the SQLite routing index.
-4. `amux_dispatch` — Resume an existing CLI/ACP session (`session_id`) or create a new one (`new_session`).
-5. `amux_get_run` — Check run status, tail NDJSON events, and fetch final output.
-6. `amux_update_session` — Refresh rolling summary, title, tags, native ID, turn count, or archive status.
-7. `amux_cancel_run` — Cancel a queued or running job.
-8. `amux_handoff_session` — Hand off distilled context to a fresh session/harness.
+4. `amux_sync_sessions` — Bulk-register or auto-sync existing Antigravity conversations idempotently into the SQLite index.
+5. `amux_dispatch` — Resume an existing CLI/ACP session (`session_id`) or create a new one (`new_session`).
+6. `amux_get_run` — Check run status, tail NDJSON events, and fetch final output.
+7. `amux_update_session` — Refresh rolling summary, title, tags, native ID, turn count, or archive status.
+8. `amux_cancel_run` — Cancel a queued or running job.
+9. `amux_handoff_session` — Hand off distilled context to a fresh session/harness.
 
 ## Testing
 

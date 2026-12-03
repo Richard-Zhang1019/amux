@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ensureAmuxDirs, loadConfig } from "../src/config.js";
+import { AmuxEngine } from "../src/core/engine.js";
+import { syncAntigravityConversations } from "../src/core/sync.js";
+import { openDatabase } from "../src/store/db.js";
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI_ENTRY = path.join(ROOT_DIR, "dist/src/index.js");
@@ -70,6 +75,7 @@ test("mcp e2e: stdio server tools list, dispatch, resume, update, and handoff", 
       "amux_list_adapters",
       "amux_list_sessions",
       "amux_register_session",
+      "amux_sync_sessions",
       "amux_update_session",
     ]);
 
@@ -230,8 +236,192 @@ test("mcp e2e: stdio server tools list, dispatch, resume, update, and handoff", 
     };
     assert.equal(nativeHandoffDispatch.run.status, "completed");
     assert.match(nativeHandoffDispatch.run.resultText, /Apply lock fix/);
+
+    // 8. Bulk sync via amux_sync_sessions (idempotent + preserves richer summary)
+    const sync1 = parseToolJson(
+      await client.callTool({
+        name: "amux_sync_sessions",
+        arguments: {
+          sessions: [
+            {
+              title: "PR Review Assistant Setup",
+              cwd: ROOT_DIR,
+              native_session_id: "conv_sync_1",
+              summary: "PR review session",
+              tags: ["pr"],
+            },
+            {
+              title: "WiFi 优化",
+              cwd: "outside-of-project",
+              native_session_id: "conv_sync_2",
+              summary: "WiFi latency troubleshooting",
+            },
+          ],
+        },
+      }),
+    );
+    assert.equal(sync1.created, 2);
+    assert.equal(sync1.updated, 0);
+
+    const syncedSessions = sync1.sessions as Array<{ id: string; nativeSessionId: string }>;
+    const syncedPrId = syncedSessions.find((s) => s.nativeSessionId === "conv_sync_1")!.id;
+
+    // Enrich summary manually
+    parseToolJson(
+      await client.callTool({
+        name: "amux_update_session",
+        arguments: {
+          session_id: syncedPrId,
+          summary: "Rich custom summary about PR #42 review",
+        },
+      }),
+    );
+
+    // Re-sync same native IDs: must be idempotent and preserve richer summary
+    const sync2 = parseToolJson(
+      await client.callTool({
+        name: "amux_sync_sessions",
+        arguments: {
+          sessions: [
+            {
+              title: "PR Review Assistant Setup",
+              cwd: ROOT_DIR,
+              native_session_id: "conv_sync_1",
+              summary: "Short raw summary",
+              tags: ["extra"],
+            },
+            {
+              title: "WiFi 优化",
+              cwd: "outside-of-project",
+              native_session_id: "conv_sync_2",
+              summary: "WiFi latency troubleshooting",
+            },
+          ],
+        },
+      }),
+    );
+    assert.equal(sync2.created, 0);
+    assert.equal(sync2.updated, 2);
+    const reSyncedPr = (sync2.sessions as Array<{ nativeSessionId: string; summary: string; tags: string[] }>).find(
+      (s) => s.nativeSessionId === "conv_sync_1",
+    )!;
+    assert.equal(reSyncedPr.summary, "Rich custom summary about PR #42 review");
+    assert.ok(reSyncedPr.tags.includes("pr") && reSyncedPr.tags.includes("extra"));
   } finally {
     await client.close();
     fs.rmSync(amuxHome, { recursive: true, force: true });
+  }
+});
+
+test("sync: syncAntigravityConversations paginates, filters frontdesk/excluded IDs, and upserts idempotently", async () => {
+  const prevHome = process.env.AMUX_HOME;
+  const amuxHome = fs.mkdtempSync(path.join(os.tmpdir(), "amux-sync-test-"));
+  process.env.AMUX_HOME = amuxHome;
+
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}") as { pageToken?: string };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (!body.pageToken) {
+        res.end(
+          JSON.stringify({
+            conversations: [
+              {
+                id: "conv_frontdesk",
+                metadata: { projectId: "outside-of-project" },
+                annotations: { title: "Amux Single Entry Controller Setup" },
+                state: { summary: "/amux 这条会话作为单入口总控" },
+              },
+              {
+                id: "conv_excluded",
+                metadata: { projectId: "proj_amux" },
+                annotations: { title: "Current Self" },
+                state: { summary: "Exclude me" },
+              },
+              {
+                id: "conv_pr",
+                metadata: { projectId: "proj_other", tags: ["review"] },
+                annotations: { title: "PR Review Assistant Setup" },
+                state: { summary: "Review PRs via /pr-review" },
+              },
+            ],
+            nextPageToken: "page2",
+          }),
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            conversations: [
+              {
+                id: "conv_amux_project",
+                metadata: { projectId: "proj_amux" },
+                annotations: { title: "Feature Work" },
+                state: { summary: "Implement feature X" },
+              },
+            ],
+          }),
+        );
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const lsAddress = `127.0.0.1:${addr.port}`;
+
+  const paths = {
+    homeDir: amuxHome,
+    configPath: path.join(amuxHome, "config.json"),
+    dbPath: path.join(amuxHome, "amux.db"),
+    runsDir: path.join(amuxHome, "runs"),
+  };
+  ensureAmuxDirs(paths);
+  const config = loadConfig(paths);
+  const db = openDatabase(paths.dbPath);
+  const engine = new AmuxEngine(db, config, paths);
+
+  try {
+    const first = await syncAntigravityConversations(engine, {
+      lsAddress,
+      csrfToken: "test-token",
+      excludeIds: ["conv_excluded"],
+      currentProjectId: "proj_amux",
+      currentProjectCwd: "/repo/amux",
+    });
+    assert.equal(first.total, 2);
+    assert.equal(first.created, 2);
+    assert.equal(first.updated, 0);
+    assert.equal(first.skipped, 2);
+
+    const amuxProj = first.sessions.find((s) => s.nativeSessionId === "conv_amux_project");
+    assert.equal(amuxProj?.cwd, "/repo/amux");
+    const prProj = first.sessions.find((s) => s.nativeSessionId === "conv_pr");
+    assert.equal(prProj?.cwd, "project:proj_other");
+
+    // Second sync should be idempotent
+    const second = await syncAntigravityConversations(engine, {
+      lsAddress,
+      csrfToken: "test-token",
+      excludeIds: ["conv_excluded"],
+      currentProjectId: "proj_amux",
+      currentProjectCwd: "/repo/amux",
+    });
+    assert.equal(second.total, 2);
+    assert.equal(second.created, 0);
+    assert.equal(second.updated, 2);
+  } finally {
+    db.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(amuxHome, { recursive: true, force: true });
+    if (prevHome === undefined) {
+      delete process.env.AMUX_HOME;
+    } else {
+      process.env.AMUX_HOME = prevHome;
+    }
   }
 });

@@ -12,6 +12,7 @@ import {
 } from "./config.js";
 import { AmuxEngine } from "./core/engine.js";
 import { handoffSession } from "./core/handoff.js";
+import { syncAntigravityConversations } from "./core/sync.js";
 import { runMcpStdioServer } from "./mcp/server.js";
 import { openDatabase } from "./store/db.js";
 import { listSessionEvents } from "./store/sessions.js";
@@ -28,7 +29,7 @@ Commands:
   mcp                         Start the stdio MCP server
   init [--force]              Create starter config in $AMUX_HOME/config.json
   doctor [--json]             Check availability of local harness adapters
-  sessions <subcommand>       Manage sessions (list | show | register | update | archive)
+  sessions <subcommand>       Manage sessions (list | show | register | sync | update | archive)
   dispatch [options] <prompt> Dispatch a prompt to an existing or new session
   run <run_id> [options]      Inspect or wait on a run
   cancel <run_id>             Cancel a queued or running run
@@ -257,6 +258,39 @@ async function handleSessions(argv: string[]): Promise<void> {
       return;
     }
 
+    if (sub === "sync") {
+      const source = strFlag(flags, "source") ?? "antigravity";
+      if (source !== "antigravity") {
+        throw new Error(`Unsupported sync --source '${source}'. Supported: antigravity`);
+      }
+      const excludeRaw = strFlag(flags, "exclude");
+      const excludeIds = excludeRaw
+        ? excludeRaw.split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+      if (process.env.ANTIGRAVITY_CONVERSATION_ID) {
+        excludeIds.push(process.env.ANTIGRAVITY_CONVERSATION_ID);
+      }
+      const res = await syncAntigravityConversations(engine, {
+        lsAddress: strFlag(flags, "ls-address"),
+        csrfToken: strFlag(flags, "csrf-token"),
+        excludeIds,
+        currentProjectId: process.env.ANTIGRAVITY_PROJECT_ID,
+        currentProjectCwd: process.cwd(),
+        includeFrontdesk: Boolean(flags["include-frontdesk"]),
+      });
+      if (flags.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        return;
+      }
+      process.stdout.write(
+        `Synced ${res.total} session(s) from antigravity (created=${res.created}, updated=${res.updated}, skipped=${res.skipped})\n`,
+      );
+      for (const s of res.sessions) {
+        process.stdout.write(`  - ${s.id}  (${s.nativeSessionId})  ${s.title}\n`);
+      }
+      return;
+    }
+
     if (sub === "update") {
       const id = positionals[0] ?? strFlag(flags, "id");
       if (!id) throw new Error("Usage: amux sessions update <session_id> [--title ...] [--summary ...] [--tags a,b] [--status active|archived] [--native-id <id>] [--increment-turn]");
@@ -285,7 +319,7 @@ async function handleSessions(argv: string[]): Promise<void> {
       return;
     }
 
-    throw new Error(`Unknown sessions subcommand '${sub}'. Use: list | show | register | update | archive`);
+    throw new Error(`Unknown sessions subcommand '${sub}'. Use: list | show | register | sync | update | archive`);
   });
 }
 

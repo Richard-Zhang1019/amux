@@ -22,6 +22,7 @@ import {
   listSessions,
   recordSessionEvent,
   updateSession,
+  upsertNativeSession,
   type ListSessionsFilter,
   type SessionRecord,
   type UpdateSessionInput,
@@ -158,7 +159,7 @@ export class AmuxEngine {
 
   registerSession(input: RegisterSessionInput): SessionRecord {
     const harness = input.harness ?? "antigravity-native";
-    const session = createSession(this.db, {
+    const { session, created } = upsertNativeSession(this.db, {
       title: input.title,
       summary: input.summary ?? "",
       tags: input.tags ?? [],
@@ -170,13 +171,62 @@ export class AmuxEngine {
       parentSessionId: input.parentSessionId ?? null,
       turnCount: input.turnCount ?? 1,
     });
-    recordSessionEvent(this.db, session.id, "registered", {
-      title: session.title,
-      harness: session.harness,
-      nativeSessionId: session.nativeSessionId,
-      cwd: session.cwd,
-    });
+    if (created) {
+      recordSessionEvent(this.db, session.id, "registered", {
+        title: session.title,
+        harness: session.harness,
+        nativeSessionId: session.nativeSessionId,
+        cwd: session.cwd,
+      });
+    }
     return session;
+  }
+
+  syncSessions(inputs: RegisterSessionInput[]): {
+    total: number;
+    created: number;
+    updated: number;
+    sessions: SessionRecord[];
+  } {
+    let createdCount = 0;
+    let updatedCount = 0;
+    const sessions: SessionRecord[] = [];
+
+    for (const input of inputs) {
+      const harness = input.harness ?? "antigravity-native";
+      const { session, created } = upsertNativeSession(this.db, {
+        title: input.title,
+        summary: input.summary ?? "",
+        tags: input.tags ?? [],
+        cwd: input.cwd,
+        harness,
+        model: input.model ?? null,
+        permissionPolicy: input.permissionPolicy ?? this.config.defaultPermissionPolicy,
+        nativeSessionId: input.nativeSessionId,
+        parentSessionId: input.parentSessionId ?? null,
+        turnCount: input.turnCount ?? 1,
+      });
+      if (created) {
+        createdCount += 1;
+        recordSessionEvent(this.db, session.id, "registered", {
+          title: session.title,
+          harness: session.harness,
+          nativeSessionId: session.nativeSessionId,
+          cwd: session.cwd,
+          synced: true,
+        });
+      } else {
+        updatedCount += 1;
+      }
+      sessions.push(session);
+    }
+
+    return {
+      total: sessions.length,
+      created: createdCount,
+      updated: updatedCount,
+      sessions,
+    };
   }
 
   listRuns(sessionId: string, limit = 20): RunRecord[] {

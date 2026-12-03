@@ -4,6 +4,7 @@ import { z } from "zod";
 import { PermissionPolicySchema, ensureAmuxDirs, getAmuxPaths, loadConfig } from "../config.js";
 import { AmuxEngine } from "../core/engine.js";
 import { handoffSession } from "../core/handoff.js";
+import { syncAntigravityConversations } from "../core/sync.js";
 import { openDatabase } from "../store/db.js";
 
 function okResult(data: unknown) {
@@ -128,6 +129,78 @@ export function createAmuxMcpServer(engine: AmuxEngine): McpServer {
           turnCount: args.turn_count,
         });
         return okResult({ session });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "amux_sync_sessions",
+    {
+      description:
+        "Bulk-register or sync existing host-native sessions (such as Antigravity conversations) idempotently into amux's SQLite index. Deduplicates by (harness, native_session_id) and preserves richer existing summaries.",
+      inputSchema: {
+        sessions: z
+          .array(
+            z.object({
+              title: z.string().min(1),
+              cwd: z.string().min(1),
+              harness: z.string().min(1).optional().default("antigravity-native"),
+              native_session_id: z.string().min(1),
+              summary: z.string().optional(),
+              tags: z.array(z.string()).optional(),
+              parent_session_id: z.string().optional(),
+              turn_count: z.number().int().min(0).optional().default(1),
+            }),
+          )
+          .optional()
+          .describe("Batch of host-native sessions to upsert idempotently"),
+        from_antigravity: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            "When true, query Antigravity ConversationService/ListConversations automatically using environment variables",
+          ),
+        exclude_ids: z
+          .array(z.string())
+          .optional()
+          .describe("Native conversation IDs to skip (such as the current front-desk conversation)"),
+        include_frontdesk: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Include conversations whose title/summary looks like an /amux front-desk chat"),
+      },
+    },
+    async (args) => {
+      try {
+        if (args.from_antigravity) {
+          const res = await syncAntigravityConversations(engine, {
+            excludeIds: args.exclude_ids,
+            includeFrontdesk: args.include_frontdesk,
+          });
+          return okResult(res);
+        }
+        if (!args.sessions || args.sessions.length === 0) {
+          return errorResult(
+            new Error("Provide 'sessions' array or set 'from_antigravity: true'."),
+          );
+        }
+        const res = engine.syncSessions(
+          args.sessions.map((s) => ({
+            title: s.title,
+            cwd: s.cwd,
+            harness: s.harness,
+            nativeSessionId: s.native_session_id,
+            summary: s.summary,
+            tags: s.tags,
+            parentSessionId: s.parent_session_id,
+            turnCount: s.turn_count,
+          })),
+        );
+        return okResult({ ...res, skipped: 0 });
       } catch (err) {
         return errorResult(err);
       }

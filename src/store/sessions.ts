@@ -189,6 +189,94 @@ export function getSession(db: DatabaseSync, sessionId: string): SessionRecord |
   return row ? rowToSession(row) : null;
 }
 
+export function findSessionByNativeId(
+  db: DatabaseSync,
+  harness: string,
+  nativeSessionId: string,
+): SessionRecord | null {
+  const row = db
+    .prepare(`
+      SELECT s.*, (
+        SELECT r.id FROM runs r
+        WHERE r.session_id = s.id AND r.status IN ('queued', 'running')
+        ORDER BY r.created_at DESC
+        LIMIT 1
+      ) AS active_run_id
+      FROM sessions s
+      WHERE s.harness = ? AND s.native_session_id = ?
+      LIMIT 1
+    `)
+    .get(harness, nativeSessionId) as SessionRow | undefined;
+  return row ? rowToSession(row) : null;
+}
+
+export interface UpsertNativeSessionInput {
+  title: string;
+  cwd: string;
+  harness: string;
+  nativeSessionId: string;
+  summary?: string;
+  tags?: string[];
+  model?: string | null;
+  permissionPolicy?: PermissionPolicy;
+  parentSessionId?: string | null;
+  turnCount?: number;
+  overwriteSummary?: boolean;
+}
+
+export function upsertNativeSession(
+  db: DatabaseSync,
+  input: UpsertNativeSessionInput,
+): { session: SessionRecord; created: boolean } {
+  const existing = findSessionByNativeId(db, input.harness, input.nativeSessionId);
+  if (!existing) {
+    const created = createSession(db, {
+      title: input.title,
+      summary: input.summary ?? "",
+      tags: input.tags ?? [],
+      cwd: input.cwd,
+      harness: input.harness,
+      model: input.model ?? null,
+      permissionPolicy: input.permissionPolicy,
+      nativeSessionId: input.nativeSessionId,
+      parentSessionId: input.parentSessionId ?? null,
+      turnCount: input.turnCount ?? 1,
+    });
+    return { session: created, created: true };
+  }
+
+  const now = new Date().toISOString();
+  const title = input.title.trim() ? input.title.trim() : existing.title;
+  const incomingSummary = (input.summary ?? "").trim();
+  const summary =
+    input.overwriteSummary === true
+      ? incomingSummary
+      : existing.summary.trim().length > 0
+        ? existing.summary
+        : incomingSummary;
+
+  const mergedTags = Array.from(new Set([...existing.tags, ...(input.tags ?? [])]));
+  const cwd =
+    (existing.cwd.startsWith("project:") || existing.cwd === "outside-of-project") &&
+    input.cwd.startsWith("/")
+      ? input.cwd
+      : existing.cwd;
+
+  db.prepare(`
+    UPDATE sessions
+    SET title = ?,
+        summary = ?,
+        tags_json = ?,
+        cwd = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(title, summary, JSON.stringify(mergedTags), cwd, now, existing.id);
+
+  const updated = getSession(db, existing.id)!;
+  syncSessionFts(db, updated);
+  return { session: updated, created: false };
+}
+
 export function updateSession(db: DatabaseSync, input: UpdateSessionInput): SessionRecord | null {
   const existing = getSession(db, input.sessionId);
   if (!existing) return null;
